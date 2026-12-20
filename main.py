@@ -3,12 +3,7 @@ import streamlit as st
 
 from PIL import Image
 from yolo_predict import predict_garbage, summarize_detections
-from langchain_openai import ChatOpenAI
-from langchain_community.embeddings import HuggingFaceEmbeddings
-from langchain_community.vectorstores import Chroma
-from langchain.text_splitter import CharacterTextSplitter
-from langchain_community.document_loaders import DirectoryLoader, UnstructuredWordDocumentLoader
-from langchain.chains import RetrievalQA
+from agent_page import answer, page_agent
 
 
 # =========================
@@ -123,7 +118,7 @@ st.markdown(
 # =========================
 def get_deepseek_key():
     try:
-        key = st.secrets["DEEPSEEK_API_KEY"]
+        key = os.getenv("DEEPSEEK_API_KEY") or st.secrets["DEEPSEEK_API_KEY"]
     except Exception:
         key = os.environ.get("DEEPSEEK_API_KEY", "")
     return key
@@ -175,71 +170,6 @@ GARBAGE_MAP = {
     }
 }
 
-
-# =========================
-# 加载大语言模型
-# =========================
-def load_llm(temperature=0.3):
-    return ChatOpenAI(
-        model="deepseek-chat",
-        temperature=temperature,
-        api_key=os.environ.get("DEEPSEEK_API_KEY", ""),
-        base_url="https://api.deepseek.com"
-    )
-
-
-# =========================
-# 加载本地知识库，建立 RAG 问答链
-# 默认读取 database 文件夹下：垃圾分类知识库*.docx
-# 如果找不到，则读取 database 下所有 docx
-# =========================
-@st.cache_resource(show_spinner="正在加载本地垃圾分类知识库并建立向量数据库...")
-def load_garbage_qa():
-    if not os.environ.get("DEEPSEEK_API_KEY"):
-        raise RuntimeError("未配置 DEEPSEEK_API_KEY，无法调用 DeepSeek 模型。")
-
-    llm = load_llm(temperature=0.3)
-
-    # 优先只读取垃圾分类知识库，避免把原来的健康文档也检索进去
-    loader = DirectoryLoader(
-        "./database",
-        glob="垃圾分类知识库*.docx",
-        loader_cls=UnstructuredWordDocumentLoader
-    )
-    documents = loader.load()
-
-    # 如果没有找到垃圾分类知识库，则兜底读取 database 下所有 docx
-    if len(documents) == 0:
-        loader = DirectoryLoader(
-            "./database",
-            glob="*.docx",
-            loader_cls=UnstructuredWordDocumentLoader
-        )
-        documents = loader.load()
-
-    if len(documents) == 0:
-        raise FileNotFoundError("database 文件夹中没有找到 docx 知识库文件。")
-
-    text_splitter = CharacterTextSplitter(
-        chunk_size=800,
-        chunk_overlap=100
-    )
-    texts = text_splitter.split_documents(documents)
-
-    # 使用本地中文 Embedding，不再依赖 OpenAI Embedding
-    embeddings = HuggingFaceEmbeddings(
-        model_name="BAAI/bge-small-zh-v1.5",
-        model_kwargs={"device": "cpu"},
-        encode_kwargs={"normalize_embeddings": True}
-    )
-    vectorstore = Chroma.from_documents(texts, embeddings)
-
-    qa = RetrievalQA.from_chain_type(
-        llm=llm,
-        chain_type="refine",
-        retriever=vectorstore.as_retriever(search_kwargs={"k": 4})
-    )
-    return qa
 
 
 # =========================
@@ -502,8 +432,7 @@ def page_analysis():
         """
 
         try:
-            qa = load_garbage_qa()
-            result = qa.run(query)
+            result = answer(query, garbage_name)
             st.markdown("### 分析结果")
             st.write(result)
         except Exception as e:
@@ -530,23 +459,7 @@ def page_query():
             return
 
         try:
-            qa = load_garbage_qa()
-
-            safe_question = f"""
-            请基于本地垃圾分类知识库回答用户问题。
-
-            回答要求：
-            - 请使用简洁、准确、适合普通用户理解的语言。
-            - 如果涉及电脑、手机、充电宝、家电、电路板等电子废弃物，不要建议用户自行拆解。
-            - 对于电子废弃物，应建议保持完整，优先交给正规电子废弃物回收点、社区回收点或可回收物专项回收渠道处理。
-            - 如果物品含有电池、灯管、药品、化学品等有害成分，应提醒用户单独按有害垃圾或当地专项回收要求处理。
-            - 如果不同城市分类标准可能不同，请提醒以当地规定为准。
-
-            用户问题：
-            {question}
-            """
-
-            result = qa.run(safe_question)
+            result = answer(question, question)
             st.markdown("### 回答结果")
             st.write(result)
         except Exception as e:
@@ -585,58 +498,25 @@ def page_image():
 
     st.markdown("### 原始图片")
     st.image(image, caption="原始图片", width=500)
-
+    import hashlib
+    signature = (hashlib.sha256(uploaded_image.getvalue()).hexdigest(),conf_threshold)
+    if st.session_state.get("signature") != signature:
+        st.session_state.update(signature=signature, detection=None, advice=None)
     if st.button("开始检测"):
-        try:
-            with st.spinner("正在使用 YOLO 模型检测垃圾目标..."):
-                annotated_image, detections = predict_garbage(
-                    image=image,
-                    conf_threshold=conf_threshold
-                )
-
-            st.markdown("### 检测结果图")
-            st.image(annotated_image, caption="YOLO检测结果", width=500)
-
-            st.markdown("### 检测结果")
-            if len(detections) == 0:
-                st.warning("未检测到明显垃圾目标。可以尝试降低置信度阈值，或换一张更清晰的图片。")
-            else:
-                for i, det in enumerate(detections, start=1):
-                    st.markdown(f"#### 目标 {i}")
-                    st.write(f"检测类别：{det['class_name']}")
-                    st.write(f"中文名称：{det['cn_name']}")
-                    st.write(f"垃圾大类：{det['garbage_type']}")
-                    st.write(f"置信度：{det['confidence']}")
-                    st.write(f"投放建议：{det['suggestion']}")
-
-                summary = summarize_detections(detections)
-
-                st.markdown("### 结果汇总")
-                st.text(summary)
-
-                if st.button("基于本地知识库生成详细投放建议"):
-                    try:
-                        qa = load_garbage_qa()
-                        query = (
-                            "请根据垃圾分类知识库，对以下 YOLO 检测结果给出详细投放建议，"
-                            "包括垃圾大类、判断依据、投放前处理方式和注意事项。\n\n"
-                            "回答要求：\n"
-                            "- 请使用简洁、准确、适合普通用户理解的语言。\n"
-                            "- 如果涉及电脑、手机、充电宝、家电、电路板等电子废弃物，不要建议用户自行拆解。\n"
-                            "- 对于电子废弃物，应建议保持完整，优先交给正规电子废弃物回收点、社区回收点或可回收物专项回收渠道处理。\n"
-                            "- 如果物品含有电池、灯管、药品、化学品等有害成分，应提醒用户单独按有害垃圾或当地专项回收要求处理。\n"
-                            "- 如果不同城市分类标准可能不同，请提醒以当地规定为准。\n\n"
-                            f"YOLO 检测结果：\n{summary}"
-                        )
-                        result = qa.run(query)
-                        st.markdown("### 本地知识库 RAG 建议")
-                        st.write(result)
-                    except Exception as e:
-                        st.error(f"RAG 生成建议失败：{e}")
-
-        except Exception as e:
-            st.error(f"检测失败：{e}")
-
+        st.session_state.detection = predict_garbage(image,conf_threshold)
+        st.session_state.advice = None
+    if st.session_state.detection is not None:
+        annotated, items = st.session_state.detection
+        st.image(annotated,width=500)
+        st.text(summarize_detections(items))
+        if items and st.button("基于本地知识库生成详细投放建议"):
+            names = " ".join(dict.fromkeys(i["cn_name"] for i in items))
+            try:
+                st.session_state.advice = answer(names,names)
+            except Exception as exc:
+                st.error(f'建议生成失败（{type(exc).__name__}），请检查密钥或网络。')
+        if st.session_state.advice:
+            st.write(st.session_state.advice)
 
 # =========================
 # 侧边栏导航
@@ -653,9 +533,10 @@ with st.sidebar:
     )
 
     page = st.radio(
-        label="",
+        label="功能导航",
         options=[
             "🏠 首页",
+            "🤖 分类 Agent",
             "🗑️ 垃圾投放分析",
             "💬 垃圾分类问答",
             "📷 垃圾图片识别"
@@ -681,3 +562,6 @@ elif page == "💬 垃圾分类问答":
     page_query()
 elif page == "📷 垃圾图片识别":
     page_image()
+
+elif page == "🤖 分类 Agent":
+    page_agent()

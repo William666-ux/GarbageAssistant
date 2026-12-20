@@ -53,7 +53,7 @@ def load_model() -> YOLO:
         if not MODEL_PATH.exists():
             raise FileNotFoundError(
                 f"找不到模型文件：{MODEL_PATH}\n"
-                f"请把 best.pt 放到 utils 文件夹，并改名为 garbage_yolov8n_best.pt"
+                f"请把 best.pt 放到 utils 文件夹，并改名为 garbage_yolov8m_best.pt"
             )
         _model = YOLO(str(MODEL_PATH))
     return _model
@@ -70,7 +70,7 @@ def predict_garbage(
     image_np = np.array(image_rgb)
 
     results = model.predict(
-        source=image_np,
+        source=cv2.cvtColor(image_np, cv2.COLOR_RGB2BGR),
         conf=conf_threshold,
         imgsz=640,
         verbose=False

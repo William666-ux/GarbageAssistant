@@ -1,0 +1,13 @@
+__pycache__/
+.streamlit/secrets.toml
+
+.interview/
+live*.jsonl
+dialog.jsonl
+GarbageImageDataset/
+yolov8m/
+utils/yolo_runs/
+.venv/
+.env*
+*.pyc
+.idea/

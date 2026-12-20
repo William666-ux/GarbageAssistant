@@ -1,255 +1,56 @@
-# 智能垃圾分类助手
+# Garbage Assistant · 多模态垃圾分类 Agent
 
-## 项目介绍
+用户上传物品照片或输入问题，助手在本机运行 YOLOv8m 检测，并从 Word 知识库检索投放依据。在线模式由 DeepSeek 选择工具，离线模式使用固定规则模拟模型回应。分类结果仅供参考，具体投放以当地规定为准。
 
-本项目实现了一个面向日常生活场景的智能垃圾分类辅助系统，最终集成三大功能：垃圾投放分析、垃圾分类问答、垃圾图片识别。
+## 快速运行
 
-* 垃圾投放分析：用户输入垃圾名称，并选择是否有食物或液体残留、是否潮湿、是否含有有害成分、是否具有回收价值等属性，系统结合本地垃圾分类知识库进行综合判断，输出垃圾类别、判断依据、投放建议和注意事项。
-* 垃圾分类问答：系统基于本地 `database` 文件夹中的垃圾分类知识库文档，构建 Chroma 向量数据库，并结合 RAG 检索增强问答机制，实现垃圾分类相关问题的智能回答。
-* 垃圾图片识别：用户上传垃圾图片后，系统调用训练好的 YOLO 目标检测模型，对图片中的垃圾目标进行自动识别，输出检测框、垃圾类别、置信度和投放建议。
-* 系统交互界面：项目基于 Streamlit 构建 Web 端交互页面，支持首页展示、侧边栏导航、文本输入、图片上传和结果可视化展示。
+推荐 Python 3.10，在项目根目录执行以下命令。Windows 可以直接使用虚拟环境里的 Python。
 
-\---
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m streamlit run main.py
+```
 
-## 项目结构
+macOS 或 Linux 将上述 Python 路径换成 `.venv/bin/python`。首次检索需要联网下载 BAAI/bge-small-zh-v1.5，或提前准备本地缓存。已安装依赖的 Windows 用户可双击 run_demo.cmd。
+
+1. 在左侧选择「分类 Agent」，默认勾选离线演示。上传 [示例图片](examples/metal.jpg)，询问“图中物品怎么分类？”，展开工具记录查看 detect 和 search。
+2. 清空图片后输入“玻璃瓶怎么扔？”，再问“那如果碎了呢？”。切换模式、更换图片会重置历史。
+3. 使用真实模型前，先在本机配置 DEEPSEEK_API_KEY 环境变量，重新启动应用，取消离线演示。DEEPSEEK_MODEL 默认 deepseek-flash。在线调用会产生费用，问题、近期对话、检测结果和知识片段将发送至模型服务，原图留在本机。普通问答及详细建议也需要在线接口。请勿提交凭据。
+
+## 工作流
 
 ```text
-Garbage assistant/
-├── .streamlit/
-│   └── secrets.toml                  # API Key 配置文件（需用户自配）
-├── database/
-│   └── 垃圾分类知识库.docx             # 本地垃圾分类知识库
-├── utils/
-│   └── garbage\_yolov8m\_best.pt        # 训练好的 YOLO 垃圾检测模型
-├── assets/
-│   └── garbage\_classification.png     # 首页展示图片，可选
-├── main.py                            # Streamlit 主程序
-├── yolo\_predict.py                    # YOLO 图片识别模块
-├── requirements.txt                   # 项目依赖
-└── README.md                          # 项目说明文档
+Streamlit → decide → 有 tool_calls → execute → 更新状态 → decide
+                  ↘ 无工具请求 → 返回答案与工具记录
 ```
 
-如果不需要重新训练模型，可以不保留训练数据集和训练脚本。若需要复现实验训练过程，可另外保留：
+- agent_runtime.py 使用 LangGraph 编排。detect 只访问当前图片，search 查询本地知识库。每题最多四轮工具，每轮最多执行四个调用。
+- agent_page.py 保留最近三轮完整问答和当前问题作为输入。MemorySaver 仅支持当前会话任务恢复，服务重启后无法继续。
+- knowledge.py 按段落和表格行索引，BGE 编码，Chroma 返回前四条证据。yolo_predict.py 使用 utils/garbage_yolov8m_best.pt。
+- offline_demo.py 模拟 HTTP 响应。该模式可检查工具链，无法评价模型自主决策能力。
 
-```text
-GarbageImageDataset/
-train\_yolo.py
-```
+## 验证与评测
 
-\---
+在已激活且装好依赖的环境运行。离线集成测试需要已缓存的 BGE 模型。
 
-## 使用方法
+| 命令 | 作用 |
+| --- | --- |
+| python -m unittest test_agent | 模拟中断恢复、错误参数及轮次限制 |
+| python check_offline.py | 本地图片、文本和追问集成测试 |
+| python evaluate_local.py | 12 题检索对照 |
+| python evaluate_live.py | 在线执行 100 题，按题号续跑，生成 live100.jsonl |
+| python score_live.py | 统计本地 live100.jsonl |
+| python evaluate_live.py --regression | 在线复测 13 题 |
+| python score_live.py live_regression.jsonl | 统计复测结果 |
+| python live_dialog.py 或 python check_page.py | 在线对话或图片页面交互测试 |
 
-### 1. 安装项目依赖
+在线脚本会计费。重新做对照前先备份并隔离既有记录，避免跳过已完成题目。仓库不含个人运行日志。
 
-安装依赖：
+历史首轮开发集共 100 题，首行类别匹配 95 题，引用编号有效 92 题，两项同时通过 87 题，首次检索 Hit@4 为 84%。模型共返回 193 次。修改提示词后仅复测 13 道问题，分类与编号检查均通过，指定证据命中 12 题。当前源码已包含修订提示，重新运行不等同于复现旧版结果。编号有效不代表所有结论都得到证据支持。
 
-```bash
-pip install -r requirements.txt
+## 模型与数据
 
-```
+项目包含应用权重、训练初始权重和本地知识文档，无需重新训练。训练脚本另需准备 GarbageImageDataset/dataset/data.yaml 及对应图片和标注。完整训练数据、虚拟环境和训练输出未打包。
 
-如果安装后出现 `numpy` 版本冲突，建议执行：
-
-```bash
-pip install numpy==1.26.4 --force-reinstall -i https://pypi.tuna.tsinghua.edu.cn/simple
-```
-
-\---
-
-### 2. 配置 DeepSeek API Key
-
-本项目当前使用 DeepSeek 作为问答模型。请在项目根目录下创建 `.streamlit/secrets.toml` 文件。
-
-文件路径：
-
-```text
-Garbage assistant/.streamlit/secrets.toml
-```
-
-文件内容：
-
-```toml
-DEEPSEEK\_API\_KEY = "你的 DeepSeek API Key"
-```
-
-注意：如果不配置 API Key，YOLO 图片识别功能仍可使用，但垃圾投放分析、垃圾分类问答和 RAG 详细建议功能将无法正常调用大语言模型。
-
-\---
-
-### 3. 训练 YOLO 图像识别模型
-
-`python train\_yolo.py`
-
-将训练好的 YOLO 模型文件放入 `utils` 文件夹：
-
-```text
-utils/garbage\_yolov8m\_best.pt
-```
-
-并确保 `yolo\_predict.py` 中的模型路径与实际文件名一致，例如：
-
-```python
-MODEL\_PATH = Path("utils/garbage\_yolov8m\_best.pt")
-```
-
-\---
-
-### 4. 运行项目
-
-在项目根目录运行：
-
-```bash
-streamlit run main.py
-```
-
-或：
-
-```bash
-python -m streamlit run main.py
-```
-
-浏览器会自动打开本地页面，一般地址为：
-
-```text
-http://localhost:8501
-```
-
-\---
-
-## 功能说明
-
-### 垃圾投放分析
-
-输入垃圾名称，并根据实际情况选择垃圾属性：
-
-* 是否有食物或液体残留
-* 是否潮湿或含水
-* 是否可以清洗干净
-* 是否含有有害成分
-* 是否具有回收价值
-* 是否可以重复利用
-
-系统会结合本地知识库给出：
-
-* 垃圾类别
-* 判断理由
-* 投放建议
-* 注意事项
-
-\---
-
-### 垃圾分类问答
-
-用户可以直接输入垃圾分类相关问题，例如：
-
-```text
-废电池应该怎么扔？
-奶茶杯属于什么垃圾？
-废弃电脑属于可回收物吗？
-湿纸巾属于厨余垃圾吗？
-```
-
-系统会基于本地知识库进行检索，并调用大语言模型生成回答。
-
-\---
-
-### 垃圾图片识别
-
-用户上传 `.jpg`、`.jpeg` 或 `.png` 格式图片后，系统会调用 YOLO 模型进行目标检测。
-
-输出结果包括：
-
-* 原始图片
-* YOLO 检测结果图
-* 检测类别
-* 中文名称
-* 垃圾大类
-* 置信度
-* 投放建议
-
-当前模型支持的主要类别包括：
-
-```text
-BIODEGRADABLE
-CARDBOARD
-GLASS
-METAL
-PAPER
-PLASTIC
-```
-
-\---
-
-## YOLO 模型说明
-
-本项目使用 YOLO 目标检测模型完成垃圾图片识别。训练数据集包含可降解垃圾、纸板、玻璃、金属、纸张和塑料等类别。
-
-当前推荐使用训练后的 YOLOv8m 模型：
-
-```text
-utils/garbage\_yolov8m\_best.pt
-```
-
-模型训练完成后，通常会生成以下结果文件：
-
-```text
-weights/best.pt
-results.png
-confusion\_matrix.png
-confusion\_matrix\_normalized.png
-BoxF1\_curve.png
-BoxPR\_curve.png
-```
-
-其中，系统运行时只需要使用：
-
-```text
-weights/best.pt
-```
-
-并将其复制或重命名到 `utils` 文件夹中。
-
-\---
-
-## 注意事项
-
-1. `secrets.toml` 中的 API Key 不要上传到公开仓库。
-2. 如果 RAG 问答无法运行，请检查：
-
-   * `DEEPSEEK\_API\_KEY` 是否正确配置；
-   * `database` 文件夹中是否存在 `.docx` 知识库；
-   * 网络连接是否正常；
-   * 依赖包是否安装完整。
-3. 如果图片识别失败，请检查：
-
-   * `utils` 文件夹中是否存在 YOLO 模型文件；
-   * `yolo\_predict.py` 中的 `MODEL\_PATH` 是否与模型文件名一致；
-   * 是否安装 `ultralytics` 和 `opencv-python`。
-
-\---
-
-## 项目运行流程
-
-```text
-启动 Streamlit 页面
-        ↓
-选择功能模块
-        ↓
-垃圾投放分析 / 垃圾分类问答 / 垃圾图片识别
-        ↓
-本地知识库检索 或 YOLO 图像检测
-        ↓
-输出垃圾类别、判断依据和投放建议
-```
-
-\---
-
-## 项目特点
-
-* 支持文本输入、问答查询和图片上传三种交互方式；
-* 结合本地知识库进行垃圾分类知识检索；
-* 集成 YOLO 目标检测模型，实现垃圾图片自动识别；
-* 页面简洁，适合课程设计、项目展示和本地部署运行；
-* 模块相对独立，便于后续替换大模型、扩展知识库或更新检测模型。
-
+示例图来自 [Material Identification · Garbage Classification 3 v2](https://universe.roboflow.com/material-identification/garbage-classification-3/dataset/2)，数据配置标注 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。原测试样本 metal1000_jpg.rf.f972491130c59d3bff7e97b22e8e2980.jpg 仅重命名。模型和依赖遵循各自许可。
